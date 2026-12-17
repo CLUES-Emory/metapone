@@ -9,7 +9,7 @@ Monoisotopic mass of common adduct ions, limited to those included in the pathwa
 }
 \usage{data("hmdbCompMZ.metapone")}
 \format{
-  A data frame with 79350 observations on the following 3 variables.
+  A data frame with 130850 observations on the following 3 variables.
   \describe{
     \item{\code{HMDB_ID}}{HMDB ID.}
     \item{\code{ion.type}}{Adduct ion type.}
@@ -17,7 +17,9 @@ Monoisotopic mass of common adduct ions, limited to those included in the pathwa
   }
 }
 \details{
-The main difference of using this dataset vs using hmdbCompMZ, is the metabolite universe in testing is limited to those metabolites matched to metapone pathways, not all HMDB metabolites.
+The main difference of using this dataset vs using hmdbCompMZ, is the metabolite universe in testing is limited to those metabolites matched to metapone pathways, not all HMDB metabolites. It is the same as \code{hmdbCompMZ[hmdbCompMZ$HMDB_ID \%in\% pa$HMDB.ID, ]} (2617 HMDB IDs;
+38 IDs in \code{pa} have no m/z). For \code{\link{pa_humangem}}, which has metabolites that are not in \code{pa}, limit
+\code{hmdbCompMZ} to that table's IDs in the same way.
 }
 \source{
 \href{https://hmdb.ca/}{The Human Metabolome Database}

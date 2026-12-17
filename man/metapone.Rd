@@ -24,10 +24,10 @@ The list of test results. An element in the list should be postive ion mode test
 The list of corresponding ion mode of each element in dat. Each element in the list should be "pos" or "neg". The size of type should be consistent with the size of dat.
 }
   \item{pa}{
-Pathway information. A data frame with five columns: database pathway ID, pathway name, HMDB ID, KEGG ID, category of pathway.
+Pathway information. A data frame with five columns: database pathway ID, pathway name, HMDB ID, KEGG ID, category of pathway. Only columns 2 (pathway name) and 3 (HMDB ID) are used. Tables in the package: \code{\link{pa}}, \code{\link{pa_human}}, \code{\link{pa_humangem}}.
 }
   \item{hmdbCompMZ}{
-the m/z values of common adduct ions of HMDB metaboites. See the help file of hmdbCompMZ for details.
+the m/z values of common adduct ions of HMDB metaboites. See the help file of hmdbCompMZ for details. Features are only matched to metabolites in this table, so limiting it to the HMDB IDs of \code{pa} (as \code{\link{hmdbCompMZ.metapone}} does for the built-in \code{pa}) sets the metabolite universe and speeds up the run.
 }
   \item{pos.adductlist}{
 The vector of positive adduct ions to be considered.
@@ -42,10 +42,10 @@ A lot of features match to multiple metabolites by m/z. Whether to discount such
 The ppm level when conducting m/z match.
 }
   \item{p.threshold}{
-The threshold of p-values of metabolic features to be considered significant.
+The threshold of p-values of metabolic features to be considered significant (p <= p.threshold).
 }
   \item{n.permu}{
-The number of permutations in permutation test.
+The number of permutations in permutation test. The smallest non-zero p-value is 1/n.permu.
 }
   \item{fractional.count.power}{
 The fractional counts are taken to this power to transform the weights.
@@ -59,34 +59,47 @@ Whether to use a GSEA type test when performing pathway testing. When it is FALS
 Whether to perform a GSEA type test with weighted metabolites. When it is FALSE, a GSEA type test is performed on weighted features.
 }
 }
+\details{
+Permutation test (\code{use.fgsea = FALSE}):
+\enumerate{
+  \item Matching: each feature's m/z is compared with every metabolite x adduct m/z in \code{hmdbCompMZ} for the adducts in \code{pos.adductlist} / \code{neg.adductlist}, within \code{match.tol.ppm}. A feature can match several metabolites, or one metabolite through several adducts; each is one match.
+  \item Weights: a feature with k matches gives each match the weight (1/k)^\code{fractional.count.power}, with k capped at \code{max.match.count}. If the weights of one feature add up to more than 2 they are scaled to sum to 2. If the weights for one metabolite (from several features or adducts) add up to w > 1, they are scaled to sum to sqrt(w).
+  \item Score: for each pathway, the sum of the weights of matches whose feature has p <= \code{p.threshold} and whose metabolite is in the pathway (column \code{n_significant_metabolites}). The same sum over all matches regardless of p is \code{n_mapped_metabolites}. Both are sums of weights, not counts.
+  \item Permutations: the p-values of the matched features (features without any match are not used) are shuffled among those features, pos and neg mode together, \code{n.permu} times. Matches and weights stay fixed, so each permutation has the same number of significant features as the data. Every pathway score is recomputed.
+  \item p-value: the fraction of permutations whose score is at least the observed score. Pathways with no significant match get p = 1.
+  \item lfdr (\code{fdrtool}) and BH \code{adjust.p} are computed over pathways with p < 1; pathways with p = 1 have NA.
+}
+The permutation treats features as independent. Isotopes, adducts and correlated metabolites of one compound are not independent, which can make p-values for large pathways too small. A pathway matched by one or two features can reach a small p only through those few features; requiring at least 3 mapped metabolites (count the IDs in \code{mapped_metabolites}) and recomputing BH over the remaining pathways avoids most single-feature results. The script \code{system.file("scripts", "run_metapone_pathway_tables.R", package = "metapone")} shows this with each pathway table in the package.
+}
 \value{
-The method returns a generic S4 object of class "metapone.result":
-  \item{@test.results}{A matrix with 8 columns: "p_value", "n_significant metabolites", "n_mapped_metabolites", "n_metabolites", "significant metabolites", "mapped_metabolites", "lfdr", "adjust.p". Each row is for a pathway. When using GSEA test, "ES", "NES", "nMoreExtreme" are returned additionally.}
-  \item{@mapped.features}{A list. Each item is for a pathway. The item lists matched significant metabolites.}
+The method returns an S4 object of class "metaponeResult":
+  \item{@test.result}{A data frame with 8 columns: "p_value", "n_significant_metabolites", "n_mapped_metabolites", "n_metabolites", "significant metabolites", "mapped_metabolites", "lfdr", "adjust.p". Each row is for a pathway. When using GSEA test, "ES", "NES", "nMoreExtreme" are returned additionally.}
+  \item{@mapped.features}{A list. Each item is for a pathway: the matches of significant features to the pathway's metabolites (feature m/z, retention time, p-value, statistic, HMDB ID, adduct m/z, adduct, weight), or NA.}
+Use \code{ptable()} and \code{ftable()} to get them.
 The columns in test.result are the following:
   \item{p_value}{
 The p-value for each enrichment.
 }
-  \item{n_significant metabolites}{
-The number of weighted significant metabolites associated with the enrichment.
+  \item{n_significant_metabolites}{
+The pathway score: sum of the weights of significant matches to the pathway's metabolites (not a count).
 }
   \item{n_mapped_metabolites}{
-The number of weighted metabolites associated with the enrichment.
+Sum of the weights of all matches to the pathway's metabolites, significant or not (not a count).
 }
   \item{n_metabolites}{
-The number of metabolites associated with the enrichment.  
+The number of rows for the pathway in \code{pa} (pathway size).
 }
   \item{significant metabolites}{
-A string with the names of significant metabolites that drive the enrichment.
+Comma-separated HMDB IDs of the pathway's metabolites matched by a significant feature.
 }
   \item{mapped_metabolites}{
-A string with the names of metabolites that drive the enrichment.
+Comma-separated HMDB IDs of the pathway's metabolites matched by any feature. The number of IDs is the number of mapped metabolites.
 }
   \item{lfdr}{
 The local fdr value for each enrichment.
 }
   \item{adjust.p}{
-The enrichment BH-adjusted p-value for each enrichment.
+BH-adjusted p-value over pathways with p < 1 (NA for pathways with p = 1).
 }
   \item{ES}{
 The enrichment score (Avaliable in GSEA test).
@@ -108,7 +121,7 @@ Tianwei Yu (\email{yutianwei@cuhk.edu.cn})
 Leqi Tian (\email{leqitian@link.cuhk.edu.cn})
 }
 \seealso{
-\code{\link{pa}}, \code{\link{hmdbCompMZ}}
+\code{\link{pa}}, \code{\link{pa_human}}, \code{\link{pa_humangem}}, \code{\link{hmdbCompMZ}}, \code{\link{hmdbCompMZ.metapone}}
 }
 \examples{
 data(hmdbCompMZ.metapone)

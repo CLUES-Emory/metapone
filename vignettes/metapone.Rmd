@@ -95,6 +95,29 @@ We note that applying the multiple-matching penalty using parameter fractional.c
 ftable(r)[which(ptable(r)[,1]<0.025 & ptable(r)[,2]>=2)]
 ```
 
+## Other pathway tables
+
+Two more pathway tables are included. `pa_human` is `pa` with a `flag` column; `flag == 1` leaves out 74 plant,
+microbial, invertebrate and environmental-degradation pathways. `pa_humangem` holds the subsystems of the human
+metabolic model Human-GEM 2.2.0 (110 pathways). Limit the m/z table to the HMDB IDs of the pathway table you use;
+`hmdbCompMZ.metapone` covers only `pa`, and 449 Human-GEM metabolites are not in it.
+
+```{r other pathway tables, eval=FALSE}
+data(pa_human); data(pa_humangem)
+pa_flag1 <- pa_human[pa_human$flag == 1, ]
+mz_flag1 <- hmdbCompMZ[hmdbCompMZ$HMDB_ID %in% pa_flag1$HMDB.ID, ]
+r_flag1 <- metapone(dat, type, pa_flag1, hmdbCompMZ = mz_flag1, n.permu = 1000)
+
+mz_gem <- hmdbCompMZ[hmdbCompMZ$HMDB_ID %in% pa_humangem$HMDB.ID, ]
+r_gem <- metapone(dat, type, pa_humangem, hmdbCompMZ = mz_gem, n.permu = 1000)
+```
+
+The columns `n_significant_metabolites` and `n_mapped_metabolites` are sums of feature weights, not counts. To count
+the metabolites matched in a pathway, count the HMDB IDs in `mapped_metabolites`. The script
+`system.file("scripts", "run_metapone_pathway_tables.R", package = "metapone")` runs all three tables on the example
+data and recomputes BH over pathways with at least 3 mapped metabolites. See `?metapone` (Details) for the steps of
+the test.
+
 We can also use bbplot1d() and bbplot2d to visualize the pathway testing result.
 
 ```{r example visulization, warning=FALSE}
