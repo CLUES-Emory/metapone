@@ -237,7 +237,10 @@ metapone <-
           if(!is.na(rec[m,1]))
           {
             this.r<-as.numeric(rec[m,2])
-            new.p<-sum(rec.permu[m,]>=this.r)/ncol(rec.permu)
+            # rec is a character matrix: this.r comes back from text (15 significant digits), and sums that are
+            # equal in exact arithmetic can differ in the last bits. Compare with a relative tolerance so that
+            # permutations tying with the observed count are counted (otherwise p can be 0 for small pathways).
+            new.p<-sum(rec.permu[m,]>=this.r*(1-1e-9))/ncol(rec.permu)
             rec[m,1]<-new.p
           }
         }
@@ -333,7 +336,9 @@ metapone <-
       
 	    rec[is.na(rec[,1]),1]<-1
 	  
-      sel<-which(rec[,1]<1)
+      # rec is a character matrix: compare as numbers, or p-values printed in scientific notation ("2e-04")
+      # fail "< 1" as text and are left out of lfdr and BH.
+      sel<-which(as.numeric(rec[,1])<1)
       this.lfdr<-fdrtool(as.numeric(rec[sel,1]), statistic="pvalue", plot=FALSE, verbose=FALSE)$lfdr
       rec[sel,7] <- this.lfdr
       
