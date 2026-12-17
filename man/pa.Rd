@@ -5,11 +5,12 @@
 Pathway-metabolite match file.
 }
 \description{
-mapps pathways with metabolites.
+Maps pathways to metabolites (HMDB IDs). Pathways from SMPDB and mummichog, combined, with highly overlapping
+pathways removed. 372 pathways, 2655 HMDB IDs, 5 to 207 metabolites per pathway (median 18).
 }
 \usage{data("pa")}
 \format{
-  A data frame with 5395 observations on the following 5 variables.
+  A data frame with 9579 observations on the following 5 variables.
   \describe{
     \item{\code{database}}{a character vector}
     \item{\code{pathway.name}}{a character vector}
@@ -22,6 +23,10 @@ mapps pathways with metabolites.
 \href{https://smpdb.ca/}{Small Molecule Pathway Database}
 
 \href{https://shuzhao-li.github.io/mummichog.org/software.html}{Mummichog}
+}
+\seealso{
+\code{\link{pa_human}} (same table with a flag for pathways that are not human), \code{\link{pa_humangem}}
+(Human-GEM subsystems), \code{\link{hmdbCompMZ.metapone}}
 }
 \examples{
 data(pa)

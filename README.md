@@ -1,155 +1,188 @@
-Metapone
+# metapone (CLUES-Emory fork)
 
-The metapone package conducts pathway tests for untargeted metabolomics data. It has three main characteristics: (1) expanded database combining SMPDB and Mummichog databases, with manual cleaning to remove redundancies; (2) A new weighted testing scheme to address the issue of metabolite-feature matching uncertainties; (3) Can consider positive mode and negative mode data in a single analysis. The two databases are at:
+metapone tests metabolic pathways for enrichment in untargeted metabolomics results. It needs only feature-level
+results (m/z, retention time, p-value, statistic): features are matched to metabolites by m/z, features that match
+several metabolites are down-weighted, and positive and negative mode can be tested together.
 
-https://smpdb.ca/
+This is a fork of [tianwei-yu/metapone](https://github.com/tianwei-yu/metapone) (1.3.3; the code is the same as
+Bioconductor release 1.20.0). The fork adds:
 
-https://shuzhao-li.github.io/mummichog.org/software.html
+| Version | Change |
+|---|---|
+| 1.3.4 | Two bug fixes in `metapone()`: tied permutations are counted, and p-values printed in scientific notation are included in lfdr/BH. Offered upstream as [tianwei-yu/metapone#1](https://github.com/tianwei-yu/metapone/pull/1). |
+| 1.3.5 | Pathway tables `pa_human` and `pa_humangem`; this README; corrected help pages; scripts in `inst/scripts/`. |
 
-Metapone can be install by calling:
+Details in [NEWS.md](NEWS.md).
 
-```{install}
-devtools::install_github("tianwei-yu/metapone"). 
+## Install
+
+```r
+install.packages(c("BiocManager", "remotes"))
+BiocManager::install(c("BiocParallel", "fgsea"))
+remotes::install_github("CLUES-Emory/metapone")
 ```
 
-To use the package, you need to have testing results on untargetted metabolomics data ready. The test result should contain at least three clumns - m/z, retention time, and feature p-value. An example input data can be seen here:
+## Input
 
-```{r}
-> library(metapone)
-> data(pos)
-> head(pos)
+One data frame per ion mode. metapone uses the columns by position, not by name:
 
+| Column | Content |
+|---|---|
+| 1 | m/z |
+| 2 | retention time |
+| 3 | p-value from your feature-level test (regression, t-test, ...) |
+| 4 | test statistic (used only by the fgsea options) |
 
-       m.z retention.time    p.value statistic
-1 85.04027       55.66454 0.22109229 -1.231240
-2 85.07662       56.93586 0.52181695 -0.642790
-3 85.57425      125.97117 0.13483680 -1.507372
-4 86.06064      194.81306 0.26069118  1.131101
-5 86.08001       54.74512 0.17206535  1.375352
-6 86.09704      177.73650 0.07541608  1.796427
+The example data `pos` (10,085 features) and `neg` (6,947 features) come from a study of traffic-related air
+pollution (Environment International 120: 145-154).
+
+## Quick start
+
+```r
+library(metapone)
+library(BiocParallel)
+register(MulticoreParam(workers = 4, RNGseed = 1))   # SerialParam() on Windows
+
+data(pos); data(neg); data(pa); data(hmdbCompMZ.metapone)
+r <- metapone(list(pos, neg), list("pos", "neg"), pa, hmdbCompMZ = hmdbCompMZ.metapone,
+              p.threshold = 0.05, n.permu = 5000)
+res <- ptable(r)               # one row per pathway
+head(res[order(res$p_value), ])
+ftable(r)[["sphingolipid metabolism"]]   # the significant feature matches behind one pathway
 ```
 
-The package can use data from a single ion mode. But it can also handle the situation where data are collected on the same samples using both modes. If both positive mode and negative mode data are present, each is input into the algorithm as a separate matrix.
+`metapone()` runs the permutations with `BiocParallel::bplapply`, so the registered backend sets the number of
+workers and the random seed.
 
-```{r example input second matrix}
-> data(neg)
-> head(neg)
-               mz       chr      pval t-statistic
-result.1 85.00448 268.83027 0.2423777   1.1690645
-result.2 87.00881  48.84882 0.2222984   1.2204394
-result.3 87.92531 161.99560 0.1341622   1.4978887
-result.4 88.00399 129.88520 0.2941855  -1.0489839
-result.5 88.01216  35.81698 0.8510984  -0.1877171
-result.6 88.98808 127.47973 0.1748255  -1.3568608
+## How the test works
+
+The default test (`use.fgsea = FALSE`) has six steps. Code references are to `R/metapone.R`.
+
+**1. Match features to metabolites.** Each feature's m/z is compared with the m/z of every metabolite x adduct in
+`hmdbCompMZ`, for the adducts in `pos.adductlist` / `neg.adductlist`, within `match.tol.ppm` (default 5). A feature
+can match several metabolites (isomers, other compounds of similar mass), or one metabolite through several adducts.
+Each metabolite-adduct pair is one match. Features without any match take no further part.
+
+**2. Weight each match.** A feature that matches several things is probably only one of them, so its vote is split:
+
+- a feature with k matches gives each match a weight of (1/k)^`fractional.count.power` (default 0.5, so 1/sqrt(k)),
+  with k capped at `max.match.count` (default 10);
+- if a feature's weights add up to more than 2, they are scaled down to total 2;
+- if one metabolite collects a total weight w > 1 (from several features or adducts), its matches are scaled to
+  total sqrt(w).
+
+Illustration (arithmetic, not data): a feature with 5 matches gets 1/sqrt(5) = 0.447 per match, total 2.24; that is
+more than 2, so each match ends at 2/5 = 0.4.
+
+**3. Score each pathway.** A feature is significant if its p <= `p.threshold`. The pathway score is the sum of the
+weights of significant matches to the pathway's metabolites (`n_significant_metabolites`). The same sum over all
+matches, significant or not, is `n_mapped_metabolites`. **Both are sums of weights, not counts.**
+
+**4. Shuffle.** The p-values of the matched features are shuffled among those features (pos and neg together)
+`n.permu` times. Matches and weights stay fixed, so every shuffle has the same number of significant features as the
+data; only which features they are changes. All pathway scores are recomputed for each shuffle.
+
+**5. p-value.** p = (number of shuffles with score >= observed score) / `n.permu`. The smallest non-zero p is
+1/`n.permu`. Pathways with no significant match get p = 1.
+
+**6. Multiple testing.** `lfdr` (fdrtool) and BH `adjust.p` are computed over the pathways with p < 1.
+
+What this means in practice:
+
+- **Small pathways.** A pathway matched by one feature scores either 0 or that feature's weight. Its p is roughly the
+  share of matched features that are significant (about 0.14 in one of our data sets) and cannot be small unless the
+  data are unusual. In metapone 1.3.3 such pathways could get p = 0 because of the tie bug fixed in 1.3.4.
+- **Spurious matches.** A single m/z can match a common ion through an unusual adduct (for example sodium as
+  M+2ACN+H) and so add weight to every pathway that contains that ion. Pathways supported by one or two matches are
+  mostly this kind of result.
+- **Independence.** The shuffle moves features one at a time. Isotopes, adducts and correlated metabolites of the
+  same compound move together in real data, so for large pathways the shuffled scores can be too narrow and p too
+  small. This has not been measured for any of the pathway tables.
+
+## Output: `ptable(r)`
+
+| Column | Meaning |
+|---|---|
+| `p_value` | permutation p (step 5) |
+| `n_significant_metabolites` | pathway score: sum of weights of significant matches |
+| `n_mapped_metabolites` | sum of weights of all matches |
+| `n_metabolites` | rows for the pathway in `pa` (pathway size) |
+| `significant metabolites` | HMDB IDs matched by a significant feature (comma-separated) |
+| `mapped_metabolites` | HMDB IDs matched by any feature; **count these IDs for the number of mapped metabolites** |
+| `lfdr`, `adjust.p` | local FDR and BH over pathways with p < 1; NA for p = 1 |
+
+`ftable(r)` gives, per pathway, the significant feature matches: feature m/z, retention time, p, statistic, HMDB
+ID, adduct m/z, adduct, weight.
+
+## Pathway tables
+
+All three have the columns database, pathway.name, HMDB.ID, KEGG.ID, category. `metapone()` uses pathway.name and
+HMDB.ID.
+
+| Table | Source | Pathways | HMDB IDs | Use for |
+|---|---|---|---|---|
+| `pa` | SMPDB + mummichog, combined and pruned by the metapone authors | 372 | 2,655 | metapone's default; widest coverage, includes plant, microbial and signalling pathways |
+| `pa_human` | `pa` + `flag` column, from [EMERGE-EXPOSOME/Metapone-pathway](https://github.com/EMERGE-EXPOSOME/Metapone-pathway) | 372 (298 with flag 1) | 2,655 (2,203) | `pa_human[pa_human$flag == 1, ]` leaves out 74 plant, microbial, invertebrate and environmental-degradation pathways |
+| `pa_humangem` | [Human-GEM](https://github.com/SysBioChalmers/Human-GEM) 2.2.0 subsystems (CC BY 4.0) | 110 | 1,472 | a curated model of human cell metabolism; fewer, larger pathways named by reaction subsystem |
+
+- **`pa_human` flag:** the flag came without documentation. Reading flag 1 as "relevant to human metabolism" fits
+  most pathways but not all: lysine biosynthesis and methane metabolism have flag 1, chemical carcinogenesis has
+  flag 0. See `?pa_human`.
+- **`pa_humangem` build:** 6 non-pathway subsystems and 18 cofactors (H+, H2O, ATP, NAD(P)H, CoA, ...) removed;
+  metabolites need an HMDB ID with an m/z in `hmdbCompMZ`; subsystems with at least 5 metabolites. Three pairs of
+  subsystems have identical metabolite sets (carnitine shuttle cytosolic / mitochondrial; protein assembly /
+  degradation; di-unsaturated fatty acid beta-oxidation mitochondrial / peroxisomal) and give identical results.
+  Rebuild for a new Human-GEM release with `inst/scripts/build_pa_humangem.R`. See `?pa_humangem`.
+- **m/z table:** give `metapone()` the m/z table limited to the pathway table's HMDB IDs. `hmdbCompMZ.metapone` is
+  exactly that for `pa`. 449 of the 1,472 Human-GEM IDs are not in `pa`, so for `pa_humangem` use
+  `hmdbCompMZ[hmdbCompMZ$HMDB_ID %in% pa_humangem$HMDB.ID, ]`.
+
+## Running each pathway table
+
+`inst/scripts/run_metapone_pathway_tables.R` runs the example data with `pa`, `pa_human` (flag 1) and
+`pa_humangem`, adds the number of mapped metabolite IDs and a BH over pathways with at least 3 of them, and writes
+one table per pathway table plus a summary.
+
+```sh
+Rscript $(Rscript -e 'cat(system.file("scripts", "run_metapone_pathway_tables.R", package = "metapone"))') \
+  metapone_pathway_tables 1000 8      # out_dir, n.permu, workers
 ```
 
-The test is based on HMDB identification. The common adduct ions are pre-processed and stored in:
+Edit `dat` / `type` in the script to run your own data. Summary for the example data (n.permu 1000, seed 1, 8
+workers; "mapped >= 3" = pathways with at least 3 matched HMDB IDs; BH over those pathways):
 
-```{r example load database}
-> data(hmdbCompMZ)
-> head(hmdbCompMZ)
-      HMDB_ID      m.z ion.type
-1 HMDB0059597 1.343218     M+3H
-2 HMDB0001362 1.679159     M+3H
-3 HMDB0037238 2.341477     M+3H
-4 HMDB0005949 3.345944     M+3H
-5 HMDB0002387 4.011337     M+3H
-6 HMDB0002386 4.677044     M+3H
-```
-Pathway information is built-in. It combines SMPDB and Mummichog databases. The two databases can be found here:
+| Table | Pathways | Metabolites matched | Pathways mapped >= 3 | p < 0.05 | BH < 0.2 | BH < 0.05 |
+|---|---|---|---|---|---|---|
+| `pa` | 372 | 1,225 of 2,655 | 298 | 11 | 3 | 1 |
+| `pa_human` flag 1 | 298 | 1,007 of 2,203 | 241 | 12 | 1 | 1 |
+| `pa_humangem` | 110 | 722 of 1,472 | 103 | 6 | 2 | 0 |
 
-https://smpdb.ca/
+Top pathways: sphingolipid metabolism (`pa`, `pa_human`; p < 0.001), and bile acid, retinol and
+phosphatidylcholine pathways in both metapone tables; ubiquinone synthesis, bile acid biosynthesis, fatty acid
+metabolism and terpenoid backbone biosynthesis in `pa_humangem`. The tables name and cut pathways differently, so
+compare them by the metabolites behind a result (`ftable()`), not by pathway name. 1,000 permutations are enough to
+compare tables; use 5,000 or more for reported results.
 
-https://shuzhao-li.github.io/mummichog.org/software.html
+## Settings
 
-Here is the combined database after manual pruning of some highly-overlaping pathways:
+The defaults are those of the original package. CLUES settings will be chosen with a label-permutation check
+(shuffling sample labels and rerunning the feature-level test) rather than by tuning on a study's result.
 
-```{r example load pathway}
-> data(pa)
-> head(pa)
-      database         pathway.name     HMDB.ID KEGG.ID  category
-1 Metapone 191 Pterine Biosynthesis HMDB0006822  C05922 Metabolic
-2 Metapone 191 Pterine Biosynthesis HMDB0002111  C00001 Metabolic
-3 Metapone 191 Pterine Biosynthesis HMDB0006821  C05923 Metabolic
-4 Metapone 191 Pterine Biosynthesis HMDB0000142  C00058 Metabolic
-5 Metapone 191 Pterine Biosynthesis HMDB0015532         Metabolic
-6 Metapone 191 Pterine Biosynthesis HMDB0001273  C00044 Metabolic
-```
+| Argument | Default | Notes |
+|---|---|---|
+| `match.tol.ppm` | 5 | set from your instrument's mass error |
+| `p.threshold` | 0.05 | defines "significant feature"; the result depends on it |
+| `n.permu` | 200 | smallest non-zero p is 1/n.permu; use >= 5000 for reported results |
+| `fractional.count.power` | 0.5 | 0 = no down-weighting of multiple matches; 1 = full split |
+| `max.match.count` | 10 | cap on k in the weight |
+| `pos.adductlist`, `neg.adductlist` | 9 adducts each | the defaults include ACN adducts (M+ACN+H, M+2ACN+H, ...) |
+| `use.fgsea`, `use.meta` | FALSE | GSEA-type test on weighted features / metabolites instead of the permutation test |
 
-The user can specify which adduct ions are allowed by setting the allowed adducts. For example:
+Recommended until the settings are chosen: count the IDs in `mapped_metabolites`, keep pathways with at least 3,
+and recompute BH over those (the script above does this). Requiring 3 mapped metabolites uses only the m/z matching,
+not the p-values, so it does not bias the BH step.
 
-```{r example adduct ions}
-> pos.adductlist = c("M+H", "M+NH4", "M+Na", "M+ACN+H", "M+ACN+Na", "M+2ACN+H", "2M+H", "2M+Na", "2M+ACN+H")
-> neg.adductlist = c("M-H", "M-2H", "M-2H+Na", "M-2H+K", "M-2H+NH4", "M-H2O-H", "M-H+Cl", "M+Cl", "M+2Cl")
-```
+## Original package
 
-It is common for a feature to be matched to multiple metabolites. Assume a feature is matched to n metabolites, metapone weighs the feature by (1/n)^p, where p is a power term to tune the penalty. n can also be capped at a certain level such that the penalty is limited. These are controlled by parameters:
-
-Setting p: fractional.count.power = 0.5
-
-Setting the cap of n: max.match.count = 10 (this is to cap the level of penalty on a multiple-matched feature.
-
-Other parameters include p.threshold, which controls which metabolic feature is considered significant. The testing is done by permutation. Overall, the analysis is conducted this way:
-
-```{r example analysis}
-> dat <- list(pos, neg)
-> type <- list("pos", "neg")
-> r<-metapone(dat, type, pa, hmdbCompMZ=hmdbCompMZ, pos.adductlist=pos.adductlist, neg.adductlist=neg.adductlist, 
-     p.threshold=0.05,n.permu=100,fractional.count.power=0.5, max.match.count=10)
-> hist(ptable(r)[,1])
-```
-
-![image](https://user-images.githubusercontent.com/65949207/130909749-b681e2f9-62c5-4d02-9ac5-510888397262.png)
-
-We can subset the pathways that are significant, and with a good number of metabolites matched:
-
-```{r example continued}
-> selection<-which(ptable(r)[,1]<0.025)
-> ptable(r)[selection,]
-
-                                                p_value n_significant metabolites n_mapped_metabolites n_metabolites
-tRNA Charging: Isoleucine                          0.01                 0.3960824            0.6633436             4
-tRNA Charging: Leucine                             0.01                 0.3960824            0.6633436             4
-Drug metabolism - cytochrome P450                  0.01                 1.5796691            6.1259660            50
-Vitamin A (retinol) metabolism                     0.01                 1.3333333            3.2871677            19
-Fatty acid oxidation, peroxisome                   0.02                 1.2886751            4.1875417            26
-Glycosphingolipid metabolism                       0.02                 2.8395164           13.9627029            45
-Leukotriene metabolism                             0.01                 1.5344457            6.3645097            14
-C21-steroid hormone biosynthesis and metabolism    0.00                 4.8363062           28.3710206            80
-Lysine metabolism                                  0.02                 1.8848575           11.3149960            33
-Androgen and Estrogen Metabolism                   0.00                 2.7672612           13.2744270            63
-Glycine and Serine Metabolism                      0.01                 3.8434006           28.9817190            56
-beta-Alanine Metabolism                            0.02                 2.8133149           16.5311037            42
-Porphyrin Metabolism                               0.01                 3.1213203           12.8947329            47
-Purine Metabolism                                  0.02                 4.6733053           31.7643456            91
-
-(some columns omitted)
-
-> ftable(r)[which(ptable(r)[,1]<0.025 & ptable(r)[,2]>=2)]
-
-$`Glycosphingolipid metabolism`
-     m.z      retention.time p.value    statistic HMDB_ID       m.z      ion.type  counts   
-[1,] 380.2564 517.4015       0.02576156 2.263223  "HMDB0000277" 380.256  "M+H"     0.2672612
-[2,] 282.2793 522.1412       0.03861876 2.095591  "HMDB0001551" 282.2791 "M+ACN+H" 0.5      
-[3,] 371.3268 546.4621       0.02881342 -2.217735 "HMDB0006752" 371.3268 "M+ACN+H" 0.7071068
-[4,] 179.0563 104.8357       0.02843861 -2.191182 "HMDB0000122" 179.0561 "M-H"     0.1825742
-[5,] 179.0563 104.8357       0.02843861 -2.191182 "HMDB0003449" 179.0561 "M-H"     0.1825742
-[6,] 380.2575 194.7167       0.02327888 -2.268827 "HMDB0001383" 380.2571 "M-H"     1        
-
-$`C21-steroid hormone biosynthesis and metabolism`
-      m.z      retention.time p.value    statistic HMDB_ID       m.z      ion.type   counts   
- [1,] 380.2564 517.4015       0.02576156 2.263223  "HMDB0000253" 380.256  "M+ACN+Na" 0.2672612
- [2,] 380.2564 517.4015       0.02576156 2.263223  "HMDB0003069" 380.256  "M+ACN+Na" 0.2672612
- [3,] 482.3603 568.9371       0.04738957 -2.007298 "HMDB0006280" 482.3605 "M+ACN+Na" 0.2672612
- [4,] 482.3603 568.9371       0.04738957 -2.007298 "HMDB0006281" 482.3605 "M+ACN+Na" 0.2672612
- [5,] 482.3603 568.9371       0.04738957 -2.007298 "HMDB0006763" 482.3605 "M+ACN+Na" 0.2672612
- [6,] 465.2501 180.1967       0.01296878 2.484626  "HMDB0002829" 465.2494 "M-H"      0.5      
- [7,] 465.2501 180.1967       0.01296878 2.484626  "HMDB0004484" 465.2494 "M-H"      0.5      
- [8,] 465.2501 180.1967       0.01296878 2.484626  "HMDB0006203" 465.2494 "M-H"      0.5      
- [9,] 465.3047 178.2345       0.03315628 -2.130186 "HMDB0000653" 465.3044 "M-H"      1        
-[10,] 349.1476 235.4682       0.02916411 2.181261  "HMDB0001032" 349.1474 "M-H2O-H"  0.5      
-[11,] 349.1476 235.4682       0.02916411 2.181261  "HMDB0002833" 349.1474 "M-H2O-H"  0.5
-
-(some rows omitted)
-
-```
+Authors: Leqi Tian and Tianwei Yu. Bioconductor: <https://bioconductor.org/packages/metapone>. License
+Artistic-2.0. `pa_humangem` is derived from Human-GEM (CC BY 4.0); cite Human-GEM as given in `?pa_humangem`.
