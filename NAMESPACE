@@ -1,5 +1,6 @@
 export(metapone)
 export(metapone_matched)
+export(metapone_null)
 export(pathway_matches)
 export(annotate_pathway_features)
 export(read_step1_tables)
@@ -19,6 +20,6 @@ importFrom("BiocParallel", "bplapply")
 importFrom("stats", "approx", "density", "dnorm", "qnorm", "sd")
 importFrom("fdrtool", "fdrtool")
 importFrom("fgsea", "fgseaSimple")
-importFrom("stats", "complete.cases", "p.adjust", "reorder")
+importFrom("stats", "complete.cases", "p.adjust", "reorder", "pt")
 
 

@@ -4,7 +4,8 @@
 #   1. read_step1_tables(): Step 1 feature table (unadjusted, raw intensities) and Stage 3 feature groups of one mode
 #   2. annotate_pathway_features(): xMSannotator on that pathway table's compounds only (xmsa_db_* datasets)
 #   3. pathway_matches(): xMSannotator rows -> metapone match table (feature, compound ID, p)
-#   4. metapone_matched(): metapone's weighting and permutation test on the match table
+#   4. metapone_matched(): metapone's weighting and permutation test on the match table, or
+#      metapone_null(): the same weights with a random-split null from the analysis intensity table (1.5.0)
 # Steps 1-3 run per mode; step 4 takes pos and neg together.
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -118,6 +119,16 @@ pathway_matches <- function(annotation, results, mode, min.conf = 1)
 # ---------------------------------------------------------------------------------------------------------------------
 # 4. metapone test on a match table
 # ---------------------------------------------------------------------------------------------------------------------
+# weights as metapone(): (1/k)^power with k = matches of the feature (capped), feature total <= 2,
+# metabolite total w > 1 scaled to sqrt(w)
+match_weights <- function(key, id, fractional.count.power, max.match.count)
+{
+  k <- pmin(as.vector(table(key)[key]), max.match.count)
+  w <- (1 / k)^fractional.count.power
+  tot <- stats::ave(w, key, FUN = sum); w <- ifelse(tot > 2, w * 2 / tot, w)
+  tm <- stats::ave(w, id, FUN = sum); ifelse(tm > 1, w * sqrt(tm) / tm, w)
+}
+
 metapone_matched <- function(matches, pa, p.threshold = 0.05, n.permu = 200, fractional.count.power = 0.5,
                              max.match.count = 10, min.mapped = 1, tie = "unit_feature" %in% names(matches))
 {
@@ -136,13 +147,7 @@ metapone_matched <- function(matches, pa, p.threshold = 0.05, n.permu = 200, fra
   skey <- if (tie) paste(m$mode, m$unit_feature) else key
   sp <- unname(fp_all[skey])
   sig_row <- !is.na(sp) & sp <= p.threshold                                  # NA p = not significant, as metapone()
-  # weights as metapone(): (1/k)^power with k = matches of the feature (capped), feature total <= 2,
-  # metabolite total w > 1 scaled to sqrt(w)
-  k <- pmin(as.vector(table(key)[key]), max.match.count)
-  w <- (1 / k)^fractional.count.power
-  tot <- stats::ave(w, key, FUN = sum); w <- ifelse(tot > 2, w * 2 / tot, w)
-  tm <- stats::ave(w, m$id, FUN = sum); w <- ifelse(tm > 1, w * sqrt(tm) / tm, w)
-  m$weight <- w
+  m$weight <- match_weights(key, m$id, fractional.count.power, max.match.count)
 
   feats <- names(fp_all); fp <- unname(fp_all)
   pathways <- unique(pa[, 2]); pmem <- split(as.character(pa[, 3]), pa[, 2])[pathways]
@@ -186,4 +191,130 @@ xmsa_pathway_db <- function(pa, compounds)
   db <- compounds[compounds$compound_id %in% ids, ]
   attr(db, "ids_without_compound") <- setdiff(ids, db$compound_id)
   db
+}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 5. Pathway test with a random-split null (1.5.0)
+# ---------------------------------------------------------------------------------------------------------------------
+# Feature p-values come from the user's own analysis. The null distribution of each pathway's statistic comes from
+# the intensity table that analysis used: samples are split in half at random within batch, every matched feature is
+# tested for the split (log intensity ~ group + batch), and the pathway statistic is recomputed. The splits keep the
+# correlation between features (adducts and isotopes of one compound, related metabolites), which metapone's
+# permutation of feature p-values does not.
+
+# weights and pathway membership on feature units (no tying)
+null_setup <- function(matches, pa, fractional.count.power, max.match.count)
+{
+  need <- c("feature_id", "mode", "p", "id")
+  if (!all(need %in% names(matches))) stop("matches needs columns ", paste(need, collapse = ", "))
+  m <- matches
+  if (!nrow(m)) stop("matches has no rows")
+  m$id <- as.character(m$id)
+  key <- paste(m$mode, m$feature_id)
+  if (any(tapply(m$p, key, function(v) length(unique(v))) > 1)) stop("a feature has more than one p-value in matches")
+  m$weight <- match_weights(key, m$id, fractional.count.power, max.match.count)
+  feats <- unique(key)
+  pathways <- unique(pa[, 2]); pmem <- split(as.character(pa[, 3]), pa[, 2])[pathways]
+  rows <- do.call(rbind, lapply(seq_along(pathways), function(i) {
+    j <- which(m$id %in% pmem[[i]]); if (!length(j)) return(NULL)
+    data.frame(i = i, j = j) }))
+  if (is.null(rows)) stop("no matched feature maps to a pathway of this table")
+  W <- Matrix::sparseMatrix(i = rows$i, j = match(key[rows$j], feats), x = m$weight[rows$j],
+                            dims = c(length(pathways), length(feats)))
+  ids_by <- split(m$id[rows$j], factor(rows$i, levels = seq_along(pathways)))
+  list(m = m, key = key, feats = feats, p = m$p[match(feats, key)], pathways = pathways, rows = rows, W = W,
+       mapped = Matrix::rowSums(W), sw2 = Matrix::rowSums(W^2), tw = Matrix::colSums(W),
+       n_ids = vapply(ids_by, function(v) length(unique(v)), integer(1)),
+       n_metabolites = as.vector(table(factor(pa[, 2], levels = pathways))))
+}
+
+# competitive Z of every pathway for hit columns S (features x n): (score - pi * mapped) / sqrt(pi (1 - pi) sum w^2),
+# pi = significant share of all matched weight in that column
+null_z <- function(ctx, S)
+{
+  S <- as.matrix(S) * 1
+  score <- as.matrix(ctx$W %*% S); piv <- as.vector(crossprod(ctx$tw, S)) / sum(ctx$tw)
+  Z <- (score - outer(ctx$mapped, piv)) / sqrt(outer(ctx$sw2, piv * (1 - piv)))
+  Z[!is.finite(Z)] <- 0
+  list(Z = Z, score = score, pi = piv)
+}
+
+# p-values of log intensity ~ group + batch for many group columns. Yr: batch-centred data (features x samples),
+# Gc: batch-centred 0/1 group columns (samples x n), df: residual degrees of freedom. Zero-variance feature: p = 1.
+split_test_p <- function(Yr, Gc, df)
+{
+  g2 <- colSums(Gc^2); est <- sweep(Yr %*% Gc, 2, g2, "/")
+  rss <- rowSums(Yr^2) - sweep(est^2, 2, g2, "*")
+  p <- 2 * stats::pt(-abs(est / sqrt(sweep(pmax(rss, 0) / df, 2, g2, "/"))), df)
+  p[is.na(p)] <- 1
+  p
+}
+
+# matrix (features of ctx x samples) from the intensity input: a matrix with row names "<mode> <feature_id>", or a
+# list of matrices named by mode with row names = feature_id and the same samples in the same column order
+null_intensity <- function(ctx, intensity)
+{
+  if (is.list(intensity) && !is.data.frame(intensity)) {
+    if (is.null(names(intensity))) stop("intensity list needs names = the mode values of matches")
+    nc <- vapply(intensity, ncol, integer(1))
+    if (length(unique(nc)) != 1) stop("the intensity tables of the modes need the same samples (same number of columns, same order)")
+    intensity <- do.call(rbind, lapply(names(intensity), function(md) {
+      x <- as.matrix(intensity[[md]]); if (is.null(rownames(x))) stop("intensity tables need row names = feature_id")
+      rownames(x) <- paste(md, rownames(x)); colnames(x) <- NULL; x }))
+  }
+  intensity <- as.matrix(intensity)
+  if (!is.numeric(intensity)) stop("intensity must be numeric (log intensities)")
+  i <- match(ctx$feats, rownames(intensity))
+  if (anyNA(i)) stop(sum(is.na(i)), " matched features are not in the intensity table (row names \"<mode> <feature_id>\"), e.g. ",
+                     ctx$feats[is.na(i)][1])
+  Y <- intensity[i, , drop = FALSE]
+  if (anyNA(Y)) stop("the intensity table has missing values in ", sum(rowSums(is.na(Y)) > 0), " matched features")
+  Y
+}
+
+# null Z (pathways x n.null) from random half splits within batch
+null_split_z <- function(ctx, Y, batch, p.threshold, n.null, seed = NULL, chunk = 1000L)
+{
+  n <- ncol(Y)
+  if (is.null(batch)) batch <- rep(1L, n)
+  if (length(batch) != n) stop("batch needs one value per sample (column of the intensity table): ", length(batch), " vs ", n)
+  if (anyNA(batch)) stop("batch has missing values")
+  lev <- unique(batch); nb <- length(lev)
+  if (any(table(batch) < 4)) stop("every batch needs at least 4 samples for the random splits")
+  if (!is.null(seed)) set.seed(seed)
+  idx <- lapply(lev, function(b) which(batch == b))
+  G <- vapply(seq_len(n.null), function(j) { g <- numeric(n)
+    for (i in idx) g[sample(i, floor(length(i) / 2))] <- 1
+    g }, numeric(n))
+  bmean <- function(M) { for (i in idx) M[i, ] <- sweep(M[i, , drop = FALSE], 2, colMeans(M[i, , drop = FALSE])); M }
+  Yr <- t(bmean(t(Y))); df <- n - nb - 1
+  do.call(cbind, lapply(split(seq_len(n.null), ceiling(seq_len(n.null) / chunk)), function(cols)
+    null_z(ctx, split_test_p(Yr, bmean(G[, cols, drop = FALSE]), df) <= p.threshold)$Z))
+}
+
+metapone_null <- function(matches, pa, intensity, batch = NULL, p.threshold = 0.05, n.null = 10000, min.mapped = 5,
+                          fractional.count.power = 1, max.match.count = 10, seed = NULL)
+{
+  ctx <- null_setup(matches, pa, fractional.count.power, max.match.count)
+  Y <- null_intensity(ctx, intensity)
+  s <- !is.na(ctx$p) & ctx$p <= p.threshold                                 # NA p = not significant, as metapone()
+  obs <- null_z(ctx, s)
+  Zn <- null_split_z(ctx, Y, batch, p.threshold, n.null, seed)
+  pv <- (1 + rowSums(Zn >= obs$Z[, 1] - 1e-9)) / (n.null + 1)
+  m <- ctx$m; sig_row <- s[match(ctx$key, ctx$feats)][ctx$rows$j]; f <- factor(ctx$rows$i, levels = seq_along(ctx$pathways))
+  ids <- m$id[ctx$rows$j]
+  res <- data.frame(pathway = ctx$pathways, p_value = pv, z = obs$Z[, 1], n_significant_metabolites = obs$score[, 1],
+                    expected = obs$pi * ctx$mapped, n_mapped_metabolites = ctx$mapped, n_mapped_ids = ctx$n_ids,
+                    n_metabolites = ctx$n_metabolites,
+                    `significant metabolites` = vapply(split(ids[sig_row], f[sig_row]), function(v) paste(unique(v), collapse = ","), character(1)),
+                    mapped_metabolites = vapply(split(ids, f), function(v) paste(unique(v), collapse = ","), character(1)),
+                    check.names = FALSE, stringsAsFactors = FALSE)
+  res <- res[res$n_mapped_ids >= min.mapped, ]
+  res <- res[order(res$p_value, -res$z), ]
+  res <- cbind(rank = seq_len(nrow(res)), res); rownames(res) <- NULL
+  attr(res, "info") <- list(p.threshold = p.threshold, n.null = n.null, min.mapped = min.mapped, samples = ncol(Y),
+                            batches = if (is.null(batch)) 1L else length(unique(batch)), matched_features = length(ctx$feats),
+                            significant_share = obs$pi, pathways_tested = nrow(res),
+                            expected_p05_by_chance = 0.05 * nrow(res))
+  res
 }

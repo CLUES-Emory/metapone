@@ -11,6 +11,8 @@ Bioconductor release 1.20.0). The fork adds:
 |---|---|
 | 1.3.4 | Two bug fixes in `metapone()`: tied permutations are counted, and p-values printed in scientific notation are included in lfdr/BH. Offered upstream as [tianwei-yu/metapone#1](https://github.com/tianwei-yu/metapone/pull/1). |
 | 1.3.5 | Pathway tables `pa_human` and `pa_humangem`; this README; corrected help pages; scripts in `inst/scripts/`. |
+| 1.4.0 | Annotation with CLUES xMSannotator, one pathway database at a time; `metapone_matched()` runs the test on a match table. |
+| 1.5.0 | `metapone_null()`: pathway p-values from a final list of feature p-values, with a random-split null from the intensity table. |
 
 Details in [NEWS.md](NEWS.md).
 
@@ -198,10 +200,53 @@ What was measured (Confidence >= 1, isotope rows kept):
 - **Mass offset:** annotation uses 1.5 ppm. Check the data's mass offset first; a dataset with an offset of
   +2 to +4 ppm lost most matches.
 
+## Pathway p-values from a final p-value list: `metapone_null()` (1.5.0)
+
+`metapone()` and `metapone_matched()` shuffle significance among features as if features were independent. Adducts
+and isotopes of one compound, and related metabolites, rise and fall together, so those p-values are too small.
+`metapone_null()` takes the feature p-values from your analysis and the log intensity table that analysis was run
+on (same samples, same processing). It needs no sample labels, covariates or model:
+
+1. Weights and pathway score as in `metapone_matched()` (no tying, power 1).
+2. Statistic Z = (score - pi x mapped weight) / sqrt(pi (1 - pi) x sum of squared weights), where pi is the
+   significant share of all matched weight.
+3. The samples are split in half at random within each batch, `n.null` times (default 10,000). For each split every
+   matched feature is tested (log intensity ~ group + batch), features with p <= `p.threshold` count as significant,
+   and Z is recomputed.
+4. Pathway p = (1 + splits with Z >= the real Z) / (`n.null` + 1).
+
+```r
+# m: match table (pathway_matches(), pos and neg rbind-ed); L: log intensity matrix of the analysis,
+# row names "<mode> <feature_id>", one column per sample; batch: batch of each column
+r <- metapone_null(m, pa_human[, 1:5], L, batch = batch, p.threshold = 0.05, n.null = 10000, seed = 1)
+head(r)                 # rank, pathway, p_value (not adjusted), z, score, expected score, ...
+attr(r, "info")         # includes the number of pathways expected at p < 0.05 by chance
+```
+
+Reading the result: no BH correction is applied. Use p < 0.05 as a list of candidates and the order as a ranking,
+and compare the number of pathways below 0.05 with the number expected by chance (0.05 x pathways tested).
+
+What was measured (two test datasets, no-signal p-values made by shuffling sample labels and rerunning the full
+analysis model): share of tested pathways with p < 0.05
+
+| Test | Share at p < 0.05 (5% expected) |
+|---|---|
+| `metapone_matched(tie = FALSE)` permutation | 7.6-10.3% |
+| `metapone_matched(tie = TRUE)` permutation | 5.2-7.7% |
+| `metapone_null()` | 4.7-4.9% (4.8-5.3% at `p.threshold` 0.01 and 0.1) |
+
+In the test dataset with a covariate-adjusted analysis, `metapone_null()` gave the same top ten pathways as rerunning
+that analysis on shuffled labels (rank correlation 0.998). Limits: reversed-phase data of two datasets; the split test
+is a two-group comparison with batch and does not reproduce the model of your analysis.
+
+Without an intensity table, `metapone_matched(tie = TRUE)` is the closest alternative. At `p.threshold = 0.01` its
+no-signal share was 4.0-4.9% in the same datasets; that cutoff was looked at after the comparison was run.
+
 ## Settings
 
-The defaults are those of the original package. CLUES settings will be chosen with a label-permutation check
-(shuffling sample labels and rerunning the feature-level test) rather than by tuning on a real result.
+The defaults of `metapone()` and `metapone_matched()` are those of the original package. The defaults of
+`metapone_null()` (`min.mapped` 5, power 1, no tying, `p.threshold` 0.05) were chosen by spike-in on a test dataset
+(which settings detect a pathway with added signal most often), not by tuning on a real result.
 
 | Argument | Default | Notes |
 |---|---|---|

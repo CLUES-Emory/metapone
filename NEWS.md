@@ -1,3 +1,16 @@
+# metapone 1.5.0
+
+* `metapone_null()`: pathway test from a final list of feature p-values with a random-split null. Takes the match
+  table, the pathway table and the log intensity table of the feature-level analysis (plus batch); splits the samples
+  in half at random within batch (default 10,000 times), tests each matched feature for the split, and compares each
+  pathway's competitive Z with its distribution over the splits. Returns rank and raw p-values (no BH, no lfdr),
+  pathways with at least `min.mapped` (default 5) mapped compounds; `p.threshold` is an argument (default 0.05).
+  Under no signal 4.7-5.3% of pathways had p < 0.05 in two test datasets, against 7.6-10.3% for the permutation of
+  `metapone_matched()`.
+* `metapone_matched()`: weights moved to an internal helper; results unchanged (checked against 1.4.0).
+* `inst/scripts/run_metapone_xmsannotator.R`: optional arguments `intensity`, `batch`, `n.null`; with an intensity
+  table it also writes `pathway_results_null.csv`.
+
 # metapone 1.4.0
 
 * Annotation with CLUES xMSannotator, one pathway database at a time (step 1: no boosted / confirmed compounds):
