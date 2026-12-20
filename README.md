@@ -163,10 +163,45 @@ metabolism and terpenoid backbone biosynthesis in `pa_humangem`. The tables name
 compare them by the metabolites behind a result (`ftable()`), not by pathway name. 1,000 permutations are enough to
 compare tables; use 5,000 or more for reported results.
 
+## Annotation with CLUES xMSannotator, one pathway database at a time (1.4.0)
+
+Instead of metapone's own m/z lookup, the features can be annotated by
+[CLUES xMSannotator](https://github.com/CLUES-Emory/CLUES-xMSannotator) against the compounds of one pathway table,
+and those matches tested against the same table's pathways. Each pathway table has its own compound database:
+
+| Pathway table | Compound database | Compounds |
+|---|---|---|
+| `pa_human` (= `pa`) | `xmsa_db_pa_human` | 2,624 (HMDB IDs) |
+| `pa_human[pa_human$flag == 1, ]` | `xmsa_db_pa_human_flag1` | 2,173 (HMDB IDs) |
+| `pa_humangem_full` (Human-GEM 2.2.0 keyed on Human-GEM metabolite IDs, 119 subsystems) | `xmsa_db_humangem` | 3,066, of which 1,509 have no HMDB ID |
+
+```r
+st <- read_step1_tables(".../2-Data_Extraction/C18", "<study_id>", "C18pos", ".../1-mzML/C18")
+an <- annotate_pathway_features(st$peak_table, st$feature_groups, xmsa_db_pa_human, "pos", outloc = "xmsa_pos")
+m_pos <- pathway_matches(an, results_pos, mode = "C18pos", min.conf = 1)   # results_pos: feature_id, p
+# ... same for negative mode, then
+set.seed(1)
+r <- metapone_matched(rbind(m_pos, m_neg), pa_human[, 1:5], p.threshold = 0.05, n.permu = 1000, min.mapped = 3)
+```
+
+`inst/scripts/run_metapone_xmsannotator.R` runs this for both modes and all three tables. It needs the Step 1 Stage 3
+feature groups and the package CLUES.xMSannotator.
+
+What was measured (Confidence >= 1, isotope rows kept):
+- **Annotation:** on confirmed (authentic-standard) features of two test datasets, the share of pathway weight on the
+  correct compound was 0.36-0.40 and 0.39-0.44, against 0.26-0.32 and 0.28-0.32
+  with metapone's own matching; confirmed ions matched 0.68-0.73 against 0.62-0.70. About 69-76% of the confirmed
+  compounds' isotope features are matched to their own compound.
+- **p-values:** metapone's permutation treats features as independent. With shuffled sample labels (one test dataset)
+  8.5-10.6% of pathways reached p < 0.05 with isotope rows kept and 6.8-8.4% without them (5% expected), and 66-79% /
+  44-64% of shuffles had a pathway at BH < 0.05. BH values from either input are approximate.
+- **Mass offset:** annotation uses 1.5 ppm. Check the data's mass offset first; a dataset with an offset of
+  +2 to +4 ppm lost most matches.
+
 ## Settings
 
 The defaults are those of the original package. CLUES settings will be chosen with a label-permutation check
-(shuffling sample labels and rerunning the feature-level test) rather than by tuning on a study's result.
+(shuffling sample labels and rerunning the feature-level test) rather than by tuning on a real result.
 
 | Argument | Default | Notes |
 |---|---|---|
